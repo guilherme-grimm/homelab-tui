@@ -1,13 +1,14 @@
 use std::{
     io::{self, Stdout},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use crossterm::{
-    event::{self, Event, KeyCode},
+    event::{Event, EventStream, KeyCode},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
+use futures::StreamExt;
 use ratatui::{
     Terminal,
     layout::{Alignment, Constraint, Direction, Layout},
@@ -15,26 +16,31 @@ use ratatui::{
     style::{Color, Modifier, Style, Stylize},
     widgets::{Block, Borders, Paragraph},
 };
+use tokio::time::interval;
 
 struct App {
     counter: u64,
-    last_tick: Instant,
     tick_rate: Duration,
 }
 
-fn main() -> io::Result<()> {
+#[tokio::main]
+async fn main() -> io::Result<()> {
     let mut terminal = setup()?;
     let mut app = App {
         counter: 0,
-        last_tick: Instant::now(),
-        tick_rate: Duration::from_millis(250),
+        tick_rate: Duration::from_millis(150),
     };
-    let result = run_app(&mut terminal, &mut app);
+    let result = run_app(&mut terminal, &mut app).await;
     teardown(&mut terminal)?;
     result
 }
 
-fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> io::Result<()> {
+async fn run_app(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    app: &mut App,
+) -> io::Result<()> {
+    let mut ticker = interval(app.tick_rate);
+    let mut events = EventStream::new();
     loop {
         terminal.draw(|frame| {
             let chunks = Layout::default()
@@ -55,8 +61,12 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 ])
                 .split(inner);
 
-            let main = Paragraph::new(format!("homelab tick: {}", app.counter))
-                .alignment(Alignment::Center);
+            let main = Paragraph::new(format!(
+                "homelab tick: {} -- homelab tickrate: {}",
+                app.counter,
+                app.tick_rate.as_millis(),
+            ))
+            .alignment(Alignment::Center);
 
             let bottom_text = Paragraph::new("press q to quit")
                 .style(Style::default().add_modifier(Modifier::DIM))
@@ -68,18 +78,20 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
             frame.render_widget(bottom_text, chunks[1]);
         })?;
 
-        let timeout = app.tick_rate.saturating_sub(app.last_tick.elapsed());
-
-        if event::poll(timeout)?
-            && let Event::Key(key) = event::read()?
-            && key.code == KeyCode::Char('q')
-        {
-            return Ok(());
-        }
-
-        if app.last_tick.elapsed() >= app.tick_rate {
-            app.counter += 1;
-            app.last_tick = Instant::now();
+        tokio::select! {
+            _ = ticker.tick() => {
+                app.counter += 1;
+            }
+            maybe_event = events.next() => {
+                match maybe_event {
+                    Some(Ok(Event::Key(key))) if key.code == KeyCode::Char('q') => {
+                        return Ok(());
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => return Err(e),
+                    None => return Ok(()),
+                }
+            }
         }
     }
 }
