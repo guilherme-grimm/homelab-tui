@@ -7,11 +7,10 @@ use std::{
 };
 
 use crossterm::{
-    event::{Event, EventStream, KeyCode},
+    event::EventStream,
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use futures::StreamExt;
 use ratatui::{Terminal, prelude::CrosstermBackend};
 use tokio::time::interval;
 
@@ -24,7 +23,10 @@ async fn main() -> io::Result<()> {
     let cfg = Config {
         tick_rate: Duration::from_millis(TICK_RATE),
     };
-    let mut state = AppState { tick_count: 0 };
+    let mut state = AppState {
+        tick_count: 0,
+        last_message: None,
+    };
     let mut terminal = setup()?;
     let result = run_app(&mut terminal, &mut state, &cfg).await;
     teardown(&mut terminal)?;
@@ -41,20 +43,9 @@ async fn run_app(
     loop {
         terminal.draw(|frame| render(frame, state))?;
 
-        tokio::select! {
-            _ = ticker.tick() => {
-                state.tick_count += 1;
-            }
-            maybe_event = events.next() => {
-                match maybe_event {
-                    Some(Ok(Event::Key(key))) if key.code == KeyCode::Char('q') => {
-                        return Ok(());
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => return Err(e),
-                    None => return Ok(()),
-                }
-            }
+        let update = app::next_update(&mut ticker, &mut events).await?;
+        if let std::ops::ControlFlow::Break(()) = app::apply(state, update) {
+            return Ok(());
         }
     }
 }
